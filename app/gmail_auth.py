@@ -1,6 +1,7 @@
 
 from html.parser import HTMLParser
 import os
+import json
 import base64
 import re
 
@@ -91,10 +92,10 @@ SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
 ]
 
-# Temporary OAuth state storage for local development
+# Temporary OAuth state storage
 oauth_states = {}
 
-# Token storage location
+# Local token storage
 TOKEN_FILE = (
     Path(__file__).resolve().parent.parent / "token.json"
 )
@@ -118,24 +119,36 @@ def create_oauth_flow(state=None):
 
 
 def get_gmail_service():
-    """Load Gmail credentials and create a reusable Gmail API service."""
+    """Load Gmail credentials from Vercel or local token.json."""
 
-    if not TOKEN_FILE.exists():
-        raise HTTPException(
-            status_code=401,
-            detail="Gmail is not connected. Visit /auth/login first.",
-        )
+    token_json = os.getenv("GMAIL_TOKEN_JSON")
 
     try:
-        credentials = Credentials.from_authorized_user_file(
-            str(TOKEN_FILE),
-            SCOPES,
-        )
+        if token_json:
+            credentials = Credentials.from_authorized_user_info(
+                json.loads(token_json),
+                SCOPES,
+            )
+
+        elif TOKEN_FILE.exists():
+            credentials = Credentials.from_authorized_user_file(
+                str(TOKEN_FILE),
+                SCOPES,
+            )
+
+        else:
+            raise HTTPException(
+                status_code=401,
+                detail="Gmail is not connected. Visit /auth/login first.",
+            )
 
         # Refresh access token if expired
         if credentials.expired and credentials.refresh_token:
             credentials.refresh(GoogleRequest())
-            TOKEN_FILE.write_text(credentials.to_json())
+
+            # Save refreshed credentials locally only
+            if not token_json:
+                TOKEN_FILE.write_text(credentials.to_json())
 
         if not credentials.valid:
             raise HTTPException(
@@ -143,13 +156,11 @@ def get_gmail_service():
                 detail="Gmail authentication has expired. Please reconnect Gmail.",
             )
 
-        service = build(
+        return build(
             "gmail",
             "v1",
             credentials=credentials,
         )
-
-        return service
 
     except HTTPException:
         raise
@@ -174,7 +185,6 @@ def gmail_login():
         prompt="consent",
     )
 
-    # Store the original flow, including its PKCE verifier
     oauth_states[state] = flow
 
     return RedirectResponse(authorization_url)
@@ -208,15 +218,17 @@ def gmail_callback(request: Request):
 
     credentials = flow.credentials
 
-    # Save OAuth credentials
-    TOKEN_FILE.write_text(credentials.to_json())
+    # Save credentials locally only.
+    # Vercel uses GMAIL_TOKEN_JSON instead.
+    if not os.getenv("GMAIL_TOKEN_JSON"):
+        TOKEN_FILE.write_text(credentials.to_json())
 
-    # Remove state after successful token exchange
     oauth_states.pop(state)
 
     return {
-        "message": "Gmail connected successfully!",
-        "token_saved": True,
+        "message": "Gmail OAuth completed successfully.",
+        "token_saved_locally": not bool(os.getenv("GMAIL_TOKEN_JSON")),
+        "note": "On Vercel, update GMAIL_TOKEN_JSON with the new credentials if you reconnect Gmail."
     }
 
 
@@ -360,7 +372,6 @@ def get_emails():
     service = get_gmail_service()
 
     try:
-        # Fetch latest 10 messages from inbox
         results = service.users().messages().list(
             userId="me",
             labelIds=["INBOX"],
@@ -441,13 +452,11 @@ def send_email_reply(
 
     service = get_gmail_service()
 
-    # Fetch the original email
     email_data = fetch_email_by_id(
         service,
         message_id,
     )
 
-    # Prefer Reply-To when available
     recipient_header = (
         email_data.get("reply_to")
         or email_data.get("sender")
@@ -476,13 +485,11 @@ def send_email_reply(
     else:
         reply_subject = f"Re: {original_subject}"
 
-    # Create the email
     message = EmailMessage()
 
     message["To"] = recipient_email
     message["Subject"] = reply_subject
 
-    # Preserve conversation headers
     original_message_id = email_data.get("message_id_header", "")
     original_references = email_data.get("references", "")
 
@@ -498,7 +505,6 @@ def send_email_reply(
 
     message.set_content(reply_text)
 
-    # Encode the email for Gmail API
     encoded_message = base64.urlsafe_b64encode(
         message.as_bytes()
     ).decode("utf-8")
