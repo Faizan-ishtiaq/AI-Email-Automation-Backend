@@ -10,7 +10,11 @@ app=FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://ai-email-automation-frontend.vercel.app/"],
+     allow_origins=[
+        "http://localhost:3000",
+        "https://ai-email-automation-frontend.vercel.app",
+        "https://ai-email-automation-frontend-g2d93i7bi-faizan-ishtiaqs-projects.vercel.app",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
