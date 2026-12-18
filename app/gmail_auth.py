@@ -1,7 +1,6 @@
-
+import json
 from html.parser import HTMLParser
 import os
-import json
 import base64
 import re
 
